@@ -1,0 +1,85 @@
+# NetPulse - Virtual company network (VLAN lab)
+# Start together with the main stack:
+#   docker compose -f docker-compose.yml -f docker-compose.lab.yml up -d
+#
+#  VLAN 10 Users      10.10.10.0/24  -> pc-01 (.11), pc-02 (.12)
+#  VLAN 20 Servers    10.10.20.0/24  -> srv-01 (.11)
+#  VLAN 30 Printers   10.10.30.0/24  -> printer-01 (.11)
+#  VLAN 99 Management 10.10.99.0/24  -> Zabbix server (.10)
+#  lab-router-01 = .254 in every VLAN (routes between VLANs)
+#  All devices answer SNMP v2c, community "public" (lab only!)
+
+x-device: &device
+  image: alpine:3.20
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]
+  command: >
+    sh -c "apk add --no-cache net-snmp iproute2 >/dev/null &&
+    ip route add 10.10.0.0/16 via $${GW} &&
+    printf 'rocommunity public default\nsysName %s\nsysLocation %s\n' \"$${NAME}\" \"$${LOC}\" > /etc/snmp/snmpd.conf &&
+    exec snmpd -f -Lo -c /etc/snmp/snmpd.conf udp:161"
+
+services:
+  lab-router-01:
+    image: alpine:3.20
+    container_name: lab-router-01
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.conf.all.rp_filter: 0
+    command: >
+      sh -c "apk add --no-cache net-snmp >/dev/null &&
+      printf 'rocommunity public default\nsysName lab-router-01\nsysLocation Server Room\n' > /etc/snmp/snmpd.conf &&
+      exec snmpd -f -Lo -c /etc/snmp/snmpd.conf udp:161"
+    networks:
+      vlan10: { ipv4_address: 10.10.10.254 }
+      vlan20: { ipv4_address: 10.10.20.254 }
+      vlan30: { ipv4_address: 10.10.30.254 }
+      vlan99: { ipv4_address: 10.10.99.254 }
+
+  pc-01:
+    <<: *device
+    container_name: lab-pc-01
+    environment: { NAME: pc-01, LOC: "Floor 1 - Users", GW: 10.10.10.254 }
+    networks: { vlan10: { ipv4_address: 10.10.10.11 } }
+
+  pc-02:
+    <<: *device
+    container_name: lab-pc-02
+    environment: { NAME: pc-02, LOC: "Floor 1 - Users", GW: 10.10.10.254 }
+    networks: { vlan10: { ipv4_address: 10.10.10.12 } }
+
+  srv-01:
+    <<: *device
+    container_name: lab-srv-01
+    environment: { NAME: srv-01, LOC: "Server Room", GW: 10.10.20.254 }
+    networks: { vlan20: { ipv4_address: 10.10.20.11 } }
+
+  printer-01:
+    <<: *device
+    container_name: lab-printer-01
+    environment: { NAME: printer-01, LOC: "Floor 2 - Printers", GW: 10.10.30.254 }
+    networks: { vlan30: { ipv4_address: 10.10.30.11 } }
+
+  # Put the Zabbix server in the Management VLAN
+  zabbix-server:
+    networks:
+      default: {}
+      vlan99: { ipv4_address: 10.10.99.10 }
+
+  # Tells the Zabbix server: "to reach the other VLANs, go through the router"
+  zabbix-route:
+    image: alpine:3.20
+    container_name: lab-zabbix-route
+    restart: unless-stopped
+    network_mode: "service:zabbix-server"
+    cap_add: [NET_ADMIN]
+    command: sh -c "sleep 5; ip route replace 10.10.0.0/16 via 10.10.99.254; sleep infinity"
+    depends_on: [zabbix-server]
+
+networks:
+  vlan10: { ipam: { config: [ { subnet: 10.10.10.0/24 } ] } }
+  vlan20: { ipam: { config: [ { subnet: 10.10.20.0/24 } ] } }
+  vlan30: { ipam: { config: [ { subnet: 10.10.30.0/24 } ] } }
+  vlan99: { ipam: { config: [ { subnet: 10.10.99.0/24 } ] } }
